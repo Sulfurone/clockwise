@@ -26,7 +26,7 @@ def load_scenes():
     scenes = []
     for name, data in re.findall(r'CODEX_SCENE\(\s*"([^"]+)"\s*,([^)]*)\)', entries):
         pixels = [int(value, 16) for value in re.findall(r"0x[0-9a-fA-F]{4}", data)]
-        if len(pixels) != 32 * 4:
+        if len(pixels) == 0 or len(pixels) % 32 != 0:
             raise ValueError(f"{name} 的预览尺寸不正确")
         scenes.append((name, pixels))
     if not scenes:
@@ -110,14 +110,15 @@ class PanelClient:
 
 
 def preview_image(root, pixels):
-    image = tk.PhotoImage(master=root, width=32, height=4)
+    height = len(pixels) // 32
+    image = tk.PhotoImage(master=root, width=32, height=height)
     colors = []
     for value in pixels:
         red = ((value >> 11) & 31) * 255 // 31
         green = ((value >> 5) & 63) * 255 // 63
         blue = (value & 31) * 255 // 31
         colors.append(f"#{red:02x}{green:02x}{blue:02x}")
-    for y in range(4):
+    for y in range(height):
         image.put("{" + " ".join(colors[32 * y:32 * (y + 1)]) + "}", to=(0, y))
     return image.zoom(4)
 

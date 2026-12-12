@@ -1,101 +1,75 @@
-![News GIF](https://github.com/jnthas/clockwise/raw/gh-pages/static/images/news.gif) **[Latest version 1.4.4 released!](https://github.com/jnthas/clockwise/releases/tag/v1.4.4)** | [See full change log](https://github.com/jnthas/clockwise/blob/main/CHANGELOG.md#144---2026-10-05)
+# Codex 32×32 LED 额度点阵屏
 
-![Clockwise Logo](https://github.com/jnthas/clockwise/blob/gh-pages/static/images/clockwise_logo.png "Clockwise Logo")
+基于 **ESP32-S3 + 32×32 单扫 HUB75 RGB LED 点阵屏** 的桌面 Codex 剩余额度显示器，配套局域网配额推送脚本与 Windows 图形化控制端。
 
----
+## 功能特性
 
-**Clockwise** is an open-source smart wall clock that you can easily build yourself.  
-It only needs:
+- **实时额度显示**：同时展示主窗口（`5H`）与次窗口（`7D`）的剩余额度百分比与双色立体渐变进度条（低余量自动切换橙/红警示色）。
+- **5 套动态像素场景**：内置 `32×8` 真彩像素画与 12.5 FPS 轻柔微动画（`像素跳台`、`月下山脊`、`海底巡游`、`落日公路`、`森林萤火`），离屏差分刷新无闪烁。
+- **桌面上位机控制**：Windows Tkinter 界面支持一键切换背景主题（立即生效）、调节亮度（0–255）和屏幕方向（0°/90°/180°/270°），并自动在后台同步 Codex 额度；同时支持通过浏览器访问 `http://clockwise.local/` 进行设置。
+- **开箱即用配网**：首次上电或连网超时后自动开启热点 `Codex-Display-WiFi`，配网后凭证持久化保存在 NVS 中，局域网内通过 mDNS `clockwise.local` 自动发现。
 
-- 64x64 RGB LED Matrix (HUB75 or HUB75E)
-- ESP32 dev board
-- 5V 3A power supply
-- Jumpers
+## 目录结构
 
-To simplify assembly, you can also use the [**WiseShield-32 DIY PCB kit**](https://www.elecrow.com/clockwise-diy-kit.html) — created in partnership with Elecrow especially for Clockwise.
+```text
+.
+├── codex_display_bridge.py     # 读取本地 Codex CLI 限额并通过 UDP 42190 推送至点阵屏
+├── codex_display_control.py    # Windows 上位机（主题预览切换、亮度/方向调节、自动拉起推送）
+└── firmware/
+    ├── platformio.ini          # ESP32-S3 PlatformIO 构建配置
+    └── src/
+        ├── main.cpp            # 入口与 HUB75 32×32 单扫面板初始化
+        ├── CodexDisplay.h      # 额度渲染、定制像素字体、渐变进度条与 UDP 接收
+        ├── CodexBackground.h   # 5 套主题配色、环境天光与实时像素动画
+        ├── CodexScenes.inc     # 5 套 32×8 RGB565 像素画数据（固件与上位机共用）
+        ├── DeviceConfig.h      # NVS 持久化配置
+        ├── DeviceStatus.h      # 开机与配网状态指示
+        ├── DeviceWebServer.h   # HTTP 设置接口（/、/get、/set、/restart）
+        └── WiFiProvisioner.h   # Wi-Fi 连接、AP 配网门户与 mDNS
+```
 
----
+## 硬件引脚（ESP32-S3）
 
-## Features
+| 信号 | GPIO | 信号 | GPIO |
+| --- | --- | --- | --- |
+| R1 / G1 / B1 | 6 / 7 / 8 | A / B / C / D / E | 9 / 10 / 5 / 17 / 18 |
+| R2 / G2 / B2 | 14 / 12 / 13 | LAT / OE / CLK | 4 / 15 / 16 |
+| 光敏电阻 (LDR) | 1 | | |
 
-- Real-time clock with customizable themes ("Clockfaces")
-- Web-based interface for configuration
-- Open-source hardware and firmware
-- Compatible with various PCBs or just simple wiring
-- Community-driven
+## 快速开始
 
----
+### 1. 编译与烧录固件
 
-## Quick Start
+使用 PlatformIO（或 `uvx --from platformio pio`）：
 
-### 1. Required Hardware
+```bash
+pio run -d firmware -e esp32s3
+pio run -d firmware -e esp32s3 -t upload
+```
 
-If you want to build it from scratch, you will need at least these components below. Follow the instructions on [Wiki]() to assemble it. 
-- 64x64 RGB LED matrix (HUB75 or HUB75E)
-- ESP32 Dev Board
-- 5V 3A power supply
-- Jumpers
+### 2. 运行桌面控制端（含自动配额同步）
 
-Alternatively, we created a custom PCB that simplifies this process a lot. The kit includes not only the PCB but all components including sensors to make your clock smarter. Check the [WiseShield-32 PCB kit](https://www.elecrow.com/clockwise-diy-kit.html) out now!
+确保本机已登录 Codex CLI（`codex` 在 `PATH` 中），与点阵屏处于同一局域网：
 
-### 2. Flash Firmware
+```bash
+python codex_display_control.py --host clockwise.local
+```
 
-- Go to: [https://clockwise.page](https://clockwise.page)
-- Follow the on-screen steps to flash Clockwise and configure WiFi
+或仅在后台运行额度推送桥接脚本：
 
-For detailed instructions:  
-👉 [See Wiki: Getting Started](https://github.com/jnthas/clockwise/wiki/%F0%9F%9A%80-Getting-Started)
+```bash
+python codex_display_bridge.py --host clockwise.local --interval 60
+```
 
----
+## 通信协议
 
-## Clockfaces Gallery
+- **UDP 端口 `42190`**：PC 端发送 9 字节报文 `!3sHBHB`（魔数 `CQ1` + 两个窗口的大端分钟数与剩余百分比 `0..100`，`255` 表示不可用），点阵屏校验通过后回复 `CQ1+`。
+- **HTTP 端口 `80`**：
+  - `GET /`：内置网页控制端
+  - `GET /get`：通过 `X-*` 响应头返回当前配置（`204 No Content`）
+  - `POST /set?<key>=<value>`：写入并保存配置
+  - `POST /restart`：重启设备
 
-You can choose from many creative Clockfaces — or make your own:
+## 许可证
 
-Mario Bros | Words | World Map | Castlevania | Pacman | Pokedex | Canvas
-:--:|:--:|:--:|:--:|:--:|:--:|:--:
-[![](https://github.com/jnthas/cw-cf-0x01/blob/main/cf_0x01_thumb.jpg)](https://github.com/jnthas/cw-cf-0x01) | [![](https://github.com/jnthas/cw-cf-0x02/blob/main/cf_0x02_thumb.jpg)](https://github.com/jnthas/cw-cf-0x02) | [![](https://github.com/jnthas/cw-cf-0x03/blob/main/cf_0x03_thumb.jpg)](https://github.com/jnthas/cw-cf-0x03) | [![](https://github.com/jnthas/cw-cf-0x04/blob/main/cf_0x04_thumb.jpg)](https://github.com/jnthas/cw-cf-0x04) | [![](https://github.com/jnthas/cw-cf-0x05/blob/main/cf_0x05_thumb.jpg)](https://github.com/jnthas/cw-cf-0x05) | [![](https://github.com/jnthas/cw-cf-0x06/blob/main/cf_0x06_thumb.jpg)](https://github.com/jnthas/cw-cf-0x06) | [![](https://github.com/jnthas/cw-cf-0x07/raw/main/cf_0x07_thumb.jpg)](https://github.com/jnthas/cw-cf-0x07)
-
-> Canvas is a special type of Clockface that is capable of rendering different themes described in a JSON file. More about **Canvas Clockface**: [Wiki page](https://github.com/jnthas/clockwise/wiki/Canvas-Clockface)
-
----
-
-## How to Build
-
-You can start developing and customizing Clockwise in two different ways:
-
-1. **PlatformIO** — advanced usage for developers  
-2. **ESP-IDF** — for full control  
-
-👉 [Both are described in the Flashing section of the Wiki](https://github.com/jnthas/clockwise/wiki/%F0%9F%92%BE-Flashing-the-Firmware)
-
----
-
-## Advanced Configuration
-
-Clockwise offers a flexible set of options that you can adjust through its built-in Settings page:
-
-* **WiFi settings** — easily update your network details without reflashing
-* **Timezone & NTP server** — sync the clock accurately with automated NVS POSIX caching
-* **Display brightness** — manual or smoothed automatic control (with optional LDR sensor)
-* **Display rotation** — adjust orientation (0°, 90°, 180°, 270°) to match your setup
-* **Clockface selection** — switch between installed Clockfaces or use Canvas themes
-* **RGB order correction** — swap Blue/Green or Blue/Red pins to fix color mismatches
-* **Hardware settings** — configure matrix shift driver (FM6124, etc.), I2S clock speed, and E-line pin
-* **POSIX timezone string** — fine-tune timezone behavior or use offline overrides
-
-👉 See the full guide here: [Advanced Configuration Wiki](https://github.com/jnthas/clockwise/wiki/%E2%9A%99%EF%B8%8F-Configuring-Clockwise)
-
----
-
-## Community & Contributions
-
-- Join the [Clock Club](https://github.com/jnthas/clock-club) to create your own Clockfaces
-- Contributions and pull requests are welcome!  
-👉 [Contributing Guide](https://github.com/jnthas/clockwise/wiki/%F0%9F%A4%9D-Contributing)
-
----
-
-## License
-
-Clockwise is released under the MIT License.
+MIT License（见 [LICENSE](LICENSE)）。
