@@ -1,8 +1,25 @@
 #include <Arduino.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+#include <utility>
 
-// Clockface
+#if defined(CW_HUB75_SINGLE_SCAN)
+#include <ESP32-VirtualMatrixPanel-I2S-DMA.h>
+#endif
+
+#ifndef CW_PANEL_SIZE
+#define CW_PANEL_SIZE 64
+#endif
+
+#if defined(CW_CODEX_DISPLAY)
+#include "CodexClockface.h"
+using Clockface = CodexClockface;
+#elif CW_PANEL_SIZE == 32
+#include "CompactClockface.h"
+using Clockface = CompactClockface;
+#else
 #include <Clockface.h>
+#endif
+
 // Commons
 #include <WiFiController.h>
 #include <CWDateTime.h>
@@ -36,29 +53,41 @@ bool isValidDriver(uint32_t drv) {
 
 
 
-void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, uint8_t displayRotation, uint8_t driver, uint32_t i2cSpeed, uint8_t E_pin)
+Adafruit_GFX *displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, uint8_t displayRotation, uint8_t driver, uint32_t i2cSpeed)
 {
-  HUB75_I2S_CFG mxconfig(64, 64, 1);
+#if defined(CW_HUB75_SINGLE_SCAN)
+  // The DMA driver allocates one address per pair of rows. Double the DMA
+  // height to scan every row through RGB1 on the single-scan panel.
+  constexpr uint16_t dmaHeight = CW_PANEL_SIZE * 2;
+#else
+  constexpr uint16_t dmaHeight = CW_PANEL_SIZE;
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+  HUB75_I2S_CFG mxconfig(CW_PANEL_SIZE, dmaHeight, 1, {
+    6, 7, 8, 14, 12, 13, // R1, G1, B1, R2, G2, B2
+    9, 10, 5, 17, -1,    // A, B, C, D, E
+    4, 15, 16            // LAT, OE, CLK
+  });
+#else
+  HUB75_I2S_CFG mxconfig(CW_PANEL_SIZE, dmaHeight, 1);
+#endif
 
   if (swapBlueGreen)
   {
     // Swap Blue and Green pins because the panel is RBG instead of RGB.
-    mxconfig.gpio.b1 = 26;
-    mxconfig.gpio.b2 = 12;
-    mxconfig.gpio.g1 = 27;
-    mxconfig.gpio.g2 = 13;
+    std::swap(mxconfig.gpio.b1, mxconfig.gpio.g1);
+    std::swap(mxconfig.gpio.b2, mxconfig.gpio.g2);
   }
 
   if (swapBlueRed)
   {
     // Swap Blue and Red pins. 
-    mxconfig.gpio.b1 = 25;
-    mxconfig.gpio.b2 = 14;
-    mxconfig.gpio.r1 = 27;
-    mxconfig.gpio.r2 = 13;
+    std::swap(mxconfig.gpio.b1, mxconfig.gpio.r1);
+    std::swap(mxconfig.gpio.b2, mxconfig.gpio.r2);
   }
 
-  mxconfig.gpio.e = E_pin;
+  mxconfig.gpio.e = dmaHeight == 64 ? ClockwiseParams::getInstance()->E_pin : -1;
   mxconfig.clkphase = false;
 
   if (isValidDriver(driver)) {
@@ -74,10 +103,22 @@ void displaySetup(bool swapBlueGreen, bool swapBlueRed, uint8_t displayBright, u
 
   // Display Setup
   dma_display = new MatrixPanel_I2S_DMA(mxconfig);
-  dma_display->begin();
-  dma_display->setBrightness8(displayBright);
-  dma_display->clearScreen();
-  dma_display->setRotation(displayRotation);
+  if (dma_display->begin()) {
+    dma_display->setBrightness8(displayBright);
+    dma_display->clearScreen();
+    Serial.printf("[Display] HUB75 %dx%d initialized (%u scan addresses, E=%d)\n",
+                  CW_PANEL_SIZE, CW_PANEL_SIZE, static_cast<unsigned>(dmaHeight / 2), mxconfig.gpio.e);
+  } else {
+    Serial.println("[Display] HUB75 initialization failed");
+  }
+
+#if defined(CW_HUB75_SINGLE_SCAN)
+  auto *display = new VirtualMatrixPanel(*dma_display, 1, 1, CW_PANEL_SIZE, CW_PANEL_SIZE);
+#else
+  auto *display = dma_display;
+#endif
+  display->setRotation(displayRotation);
+  return display;
 }
 
 void automaticBrightControl()
@@ -121,10 +162,9 @@ void setup()
 
   uint8_t driver = ClockwiseParams::getInstance()->driver;
   uint32_t i2cSpeed = ClockwiseParams::getInstance()->i2cSpeed;
-  uint8_t E_pin = ClockwiseParams::getInstance()->E_pin;
   
-  displaySetup(ClockwiseParams::getInstance()->swapBlueGreen, ClockwiseParams::getInstance()->swapBlueRed, ClockwiseParams::getInstance()->displayBright, ClockwiseParams::getInstance()->displayRotation, driver, i2cSpeed, E_pin);
-  clockface = new Clockface(dma_display);
+  auto *display = displaySetup(ClockwiseParams::getInstance()->swapBlueGreen, ClockwiseParams::getInstance()->swapBlueRed, ClockwiseParams::getInstance()->displayBright, ClockwiseParams::getInstance()->displayRotation, driver, i2cSpeed);
+  clockface = new Clockface(display);
 
   autoBrightEnabled = (ClockwiseParams::getInstance()->autoBrightMax > 0);
 

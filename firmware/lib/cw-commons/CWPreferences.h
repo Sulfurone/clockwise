@@ -31,6 +31,11 @@ struct ClockwiseParams
     const char* const PREF_DRIVER = "driver";
     const char* const PREF_I2CSPEED = "i2cSpeed";
     const char* const PREF_E_PIN = "E_pin";    
+#if defined(CW_CODEX_DISPLAY)
+    const char* const PREF_CODEX_THEME = "codexTheme";
+    static constexpr uint8_t codexThemeCount = 5;
+    uint8_t codexTheme = 0;
+#endif
 
     bool swapBlueGreen;
     bool swapBlueRed;
@@ -86,6 +91,9 @@ struct ClockwiseParams
         preferences.putUInt(PREF_DRIVER, driver);
         preferences.putUInt(PREF_I2CSPEED, i2cSpeed);
         preferences.putUInt(PREF_E_PIN, E_pin);
+#if defined(CW_CODEX_DISPLAY)
+        preferences.putUChar(PREF_CODEX_THEME, codexTheme);
+#endif
     }
 
     void load()
@@ -96,7 +104,11 @@ struct ClockwiseParams
         displayBright = preferences.getUInt(PREF_DISPLAY_BRIGHT, 32);
         autoBrightMin = preferences.getUInt(PREF_DISPLAY_ABC_MIN, 0);
         autoBrightMax = preferences.getUInt(PREF_DISPLAY_ABC_MAX, 0);
-        ldrPin = preferences.getUInt(PREF_LDR_PIN, 35);        
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+        ldrPin = preferences.getUInt(PREF_LDR_PIN, 1);
+#else
+        ldrPin = preferences.getUInt(PREF_LDR_PIN, 35);
+#endif
         timeZone = preferences.getString(PREF_TIME_ZONE, "America/Sao_Paulo");
         wifiSsid = preferences.getString(PREF_WIFI_SSID, "");
         wifiPwd = preferences.getString(PREF_WIFI_PASSWORD, "");
@@ -110,6 +122,10 @@ struct ClockwiseParams
         driver = preferences.getUInt(PREF_DRIVER, 0);
         i2cSpeed = preferences.getUInt(PREF_I2CSPEED, (uint32_t)8000000);
         E_pin = preferences.getUInt(PREF_E_PIN, 18);
+#if defined(CW_CODEX_DISPLAY)
+        const uint8_t savedTheme = preferences.getUChar(PREF_CODEX_THEME, 0);
+        codexTheme = savedTheme < codexThemeCount ? savedTheme : 0;
+#endif
     }
 
 };

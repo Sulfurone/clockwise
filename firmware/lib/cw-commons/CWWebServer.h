@@ -129,6 +129,17 @@ struct ClockwiseWebServer
         ClockwiseParams::getInstance()->manualPosix = value;
       } else if (key == ClockwiseParams::getInstance()->PREF_DISPLAY_ROTATION) {
         ClockwiseParams::getInstance()->displayRotation = value.toInt();
+#if defined(CW_CODEX_DISPLAY)
+      } else if (key == ClockwiseParams::getInstance()->PREF_CODEX_THEME) {
+        const char *input = value.c_str();
+        char *end;
+        const long theme = strtol(input, &end, 10);
+        if (end == input || *end || theme < 0 || theme >= ClockwiseParams::codexThemeCount) {
+          client.println("HTTP/1.0 400 Bad Request");
+          return;
+        }
+        ClockwiseParams::getInstance()->codexTheme = static_cast<uint8_t>(theme);
+#endif
       } else if (key == ClockwiseParams::getInstance()->PREF_DRIVER) {
         ClockwiseParams::getInstance()->driver = value.toInt();
       }  else if (key == ClockwiseParams::getInstance()->PREF_I2CSPEED) {
@@ -175,6 +186,9 @@ struct ClockwiseWebServer
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_DRIVER, ClockwiseParams::getInstance()->driver);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_I2CSPEED, ClockwiseParams::getInstance()->i2cSpeed);
     client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_E_PIN, ClockwiseParams::getInstance()->E_pin);
+#if defined(CW_CODEX_DISPLAY)
+    client.printf(HEADER_TEMPLATE_D, ClockwiseParams::getInstance()->PREF_CODEX_THEME, ClockwiseParams::getInstance()->codexTheme);
+#endif
 
     client.printf(HEADER_TEMPLATE_S, "CW_FW_VERSION", CW_FW_VERSION);
     client.printf(HEADER_TEMPLATE_S, "CW_FW_NAME", CW_FW_NAME);

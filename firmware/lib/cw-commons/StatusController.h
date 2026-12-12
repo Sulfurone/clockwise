@@ -137,11 +137,22 @@ struct StatusController
 
 	void clockwiseLogo()
 	{
+		auto *display = Locator::getDisplay();
+		if (display->width() == 32) {
+			display->drawRect(0, 0, 32, 32, 0xffff);
+			display->fillRect(4, 5, 24, 4, 0xf800);
+			display->fillRect(4, 14, 24, 4, 0x07e0);
+			display->fillRect(4, 23, 24, 4, 0x001f);
+			return;
+		}
 		Locator::getDisplay()->drawRGBBitmap(1, 1, epd_bitmap_clockwise64, 63, 21);
 	}
 
 	void wifiConnecting()
 	{
+		if (showCompactStatus("WiFi", "Wait", 0x2459)) {
+			return;
+		}
 		Locator::getDisplay()->fillRect(0, 24, 64, 52, 0);
 		Locator::getDisplay()->drawBitmap(16, 24, CW_STATUS_WIFI, 32, 32, 0x2459);
 		printCenter("Connecting WiFi", 61);
@@ -149,6 +160,9 @@ struct StatusController
 
 	void wifiConnectionFailed(const char *msg)
 	{
+		if (showCompactStatus("WiFi", "Setup", 0xFA28)) {
+			return;
+		}
 		Locator::getDisplay()->fillRect(0, 24, 64, 52, 0);
 		Locator::getDisplay()->drawBitmap(16, 24, CW_STATUS_WIFI, 32, 32, 0xFA28);
 		printCenter(msg, 61);
@@ -156,6 +170,9 @@ struct StatusController
 
 	void ntpConnecting()
 	{
+		if (showCompactStatus("Sync", "Time", 0xBCBF)) {
+			return;
+		}
 		Locator::getDisplay()->fillRect(0, 24, 64, 52, 0);
 		Locator::getDisplay()->drawBitmap(16, 24, CW_STATUS_NTP, 32, 32, 0xBCBF);
 		printCenter("NTP Server", 61);
@@ -167,9 +184,26 @@ struct StatusController
 		uint16_t w, h;
 		Locator::getDisplay()->setFont(&Picopixel);
 		Locator::getDisplay()->getTextBounds(buf, 0, y, &x1, &y1, &w, &h);
-		Locator::getDisplay()->setCursor(32 - (w / 2), y);
+		Locator::getDisplay()->setCursor((Locator::getDisplay()->width() - w) / 2 - x1, y);
 		Locator::getDisplay()->setTextColor(0xffff);
 		Locator::getDisplay()->print(buf);
+	}
+
+	bool showCompactStatus(const char *title, const char *message, uint16_t color)
+	{
+		auto *display = Locator::getDisplay();
+		if (display->width() != 32) {
+			return false;
+		}
+
+		display->fillScreen(0);
+		display->drawRect(0, 0, 32, 32, color);
+#if !defined(CW_CODEX_DISPLAY)
+		display->setTextSize(1);
+		printCenter(title, 12);
+		printCenter(message, 23);
+#endif
+		return true;
 	}
 
 	void blink_led(int d, int times)

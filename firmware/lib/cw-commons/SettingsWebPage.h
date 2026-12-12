@@ -112,7 +112,7 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
         },
         {
           title: "LDR Pin",
-          description: "The GPIO pin where the LDR is connected to. Use just the numeric value (default: 35) | <a href='#' onclick='readPin(ldrPin.value);'>Read Pin: </a><strong id='ldrPinRead'>0</strong>",
+          description: "The GPIO pin where the LDR is connected (GPIO35 on ESP32, GPIO1 on ESP32-S3) | <a href='#' onclick='readPin(ldrPin.value);'>Read Pin: </a><strong id='ldrPinRead'>0</strong>",
           formInput: "<input id='ldrPin' class='w3-input w3-light-grey' name='ldrPin' type='number' min='0' max='39' value='" + settings.ldrpin + "'>",
           icon: "fa-microchip",
           save: "updatePreference('ldrPin', ldrPin.value)",
@@ -170,7 +170,7 @@ const char SETTINGS_PAGE[] PROGMEM = R""""(
         },          
         {
           title: "E Pin",
-          description: "E pin is Address Line E used for 64-row LED panels to select specific rows (default: 18).",
+          description: "Address line E selects rows on 1/32-scan LED panels (default GPIO18).",
           formInput: "<input id='E_pin' class='w3-input w3-light-grey' name='E_pin' type='number' min='0' max='32' value='" + settings.e_pin + "'>",
           icon: "fa-microchip",
           save: "updatePreference('E_pin', E_pin.value)",
