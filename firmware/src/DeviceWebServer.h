@@ -26,7 +26,12 @@ button{margin-top:12px;background:#22c55e;border:none;color:#06210f;font-weight:
 button.sec{background:#253347;color:#dbe7f5}
 #msg{margin-top:12px;font-size:12px;color:#9eb0c6;min-height:18px}
 </style></head><body><div class="wrap">
-<h1>Codex 额度点阵屏</h1>
+<h1>Codex &amp; Gemini 额度点阵屏</h1>
+<label>显示模式（立即生效）</label>
+<select id="mode">
+  <option value="0">自动（额度 / 关机切时钟）</option>
+  <option value="1">常驻时钟模式</option>
+</select>
 <label>背景主题（立即生效）</label>
 <select id="theme">
   <option value="0">0 · 像素跳台</option>
@@ -47,10 +52,12 @@ const $=id=>document.getElementById(id),msg=t=>$('msg').textContent=t;
 async function post(url,m){const r=await fetch(url,{method:'POST'});msg(r.ok?m:'操作失败 ('+r.status+')');}
 async function load(){
   const r=await fetch('/get');
+  $('mode').value=r.headers.get('X-displayMode')||'0';
   $('theme').value=r.headers.get('X-codexTheme')||'0';
   $('bright').value=r.headers.get('X-displayBright')||'32';
   $('rot').value=r.headers.get('X-displayRotation')||'0';
 }
+$('mode').onchange=()=>post('/set?displayMode='+$('mode').value,'已切换显示模式');
 $('theme').onchange=()=>post('/set?codexTheme='+$('theme').value,'已切换背景主题');
 async function saveDisplay(){
   await fetch('/set?displayBright='+$('bright').value,{method:'POST'});
@@ -196,12 +203,26 @@ private:
           return;
         }
         cfg.codexTheme = static_cast<uint8_t>(theme);
+      } else if (key == DeviceConfig::kDisplayMode) {
+        const char *input = value.c_str();
+        char *end = nullptr;
+        const long mode = strtol(input, &end, 10);
+        if (end == input || *end != '\0' || mode < 0 || mode >= DeviceConfig::kModeCount) {
+          client.println("HTTP/1.0 400 Bad Request");
+          client.println();
+          return;
+        }
+        cfg.displayMode = static_cast<uint8_t>(mode);
       } else if (key == DeviceConfig::kDriver) {
         cfg.driver = static_cast<uint8_t>(value.toInt());
       } else if (key == DeviceConfig::kI2cSpeed) {
         cfg.i2cSpeed = static_cast<uint32_t>(value.toInt());
       } else if (key == DeviceConfig::kEPin) {
         cfg.ePin = static_cast<uint8_t>(value.toInt());
+      } else if (key == DeviceConfig::kNtpServer) {
+        cfg.ntpServer = value;
+      } else if (key == DeviceConfig::kManualPosix) {
+        cfg.posixTz = value;
       }
 
       cfg.save();
@@ -232,6 +253,9 @@ private:
     client.printf("X-%s: %lu\r\n", DeviceConfig::kI2cSpeed, static_cast<unsigned long>(cfg.i2cSpeed));
     client.printf("X-%s: %u\r\n", DeviceConfig::kEPin, static_cast<unsigned>(cfg.ePin));
     client.printf("X-%s: %u\r\n", DeviceConfig::kCodexTheme, static_cast<unsigned>(cfg.codexTheme));
+    client.printf("X-%s: %u\r\n", DeviceConfig::kDisplayMode, static_cast<unsigned>(cfg.displayMode));
+    client.printf("X-%s: %s\r\n", DeviceConfig::kNtpServer, cfg.ntpServer.c_str());
+    client.printf("X-%s: %s\r\n", DeviceConfig::kManualPosix, cfg.posixTz.c_str());
     client.printf("X-CW_FW_VERSION: %s\r\n", CODEX_FW_VERSION);
     client.printf("X-CW_FW_NAME: %s\r\n", CODEX_FW_NAME);
     client.println();

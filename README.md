@@ -1,19 +1,20 @@
-# Codex 32×32 LED 额度点阵屏
+# Codex & Gemini 32×32 LED 额度点阵屏
 
-基于 **ESP32-S3 + 32×32 单扫 HUB75 RGB LED 点阵屏** 的桌面 Codex 剩余额度显示器，配套局域网配额推送脚本与 Windows 图形化控制端。
+基于 **ESP32-S3 + 32×32 单扫 HUB75 RGB LED 点阵屏** 的桌面 Codex & Gemini 剩余额度显示器（支持电脑关机自动切动态像素钟表），配套局域网配额推送脚本与 Windows 图形化控制端。
 
 ## 功能特性
 
-- **实时额度显示**：同时展示主窗口（`5H`）与次窗口（`7D`）的剩余额度百分比与双色立体渐变进度条（低余量自动切换橙/红警示色）。
+- **双平台同屏实时额度**：上行显示 **Codex (`CX`)**、下行显示 **Gemini (`✦G`)**，同屏展示双方主窗口剩余百分比与 **5H（上层）/ 7D（下层）双层渐变进度条**（低余量自动切换橙/红警示色）。
+- **电脑关机自动切钟表**：内置后台 SNTP 自动对时（默认东八区 `CST-8`）；电脑关机/退出桥接时发送 `CQ0` 立即切换，或超过 3 分钟未收到电脑推送时自动切换为 **32×32 动态像素钟表**（`HH:MM` + `MM-DD` + 周一至周日指示条，底部背景动画持续播放），电脑重新开机推送后自动恢复额度界面。
 - **5 套动态像素场景**：内置 `32×8` 真彩像素画与 12.5 FPS 轻柔微动画（`像素跳台`、`月下山脊`、`海底巡游`、`落日公路`、`森林萤火`），离屏差分刷新无闪烁。
-- **桌面上位机控制**：Windows Tkinter 界面支持一键切换背景主题（立即生效）、调节亮度（0–255）和屏幕方向（0°/90°/180°/270°），并自动在后台同步 Codex 额度；同时支持通过浏览器访问 `http://clockwise.local/` 进行设置。
+- **桌面上位机控制**：Windows Tkinter 界面支持一键切换背景主题与「时钟模式」开关（均立即生效）、调节亮度（0–255）和屏幕方向（0°/90°/180°/270°），并自动在后台同步 Codex & Gemini 双额度；同时支持通过浏览器访问 `http://clockwise.local/` 进行设置。
 - **开箱即用配网**：首次上电或连网超时后自动开启热点 `Codex-Display-WiFi`，配网后凭证持久化保存在 NVS 中，局域网内通过 mDNS `clockwise.local` 自动发现。
 
 ## 目录结构
 
 ```text
 .
-├── codex_display_bridge.py     # 读取本地 Codex CLI 限额并通过 UDP 42190 推送至点阵屏
+├── codex_display_bridge.py     # 通过 Cockpit Tools（优先）或 codex/agy CLI 读取双额度并经 UDP 42190 推送
 ├── codex_display_control.py    # Windows 上位机（主题预览切换、亮度/方向调节、自动拉起推送）
 └── firmware/
     ├── platformio.ini          # ESP32-S3 PlatformIO 构建配置
@@ -49,13 +50,13 @@ pio run -d firmware -e esp32s3 -t upload
 
 ### 2. 运行桌面控制端（含自动配额同步）
 
-确保本机已登录 Codex CLI（`codex` 在 `PATH` 中），与点阵屏处于同一局域网：
+支持自动检测本机已安装的 **Cockpit Tools**（优先通过 `cockpit-cli-bundled.exe` 同时读取 Codex 与 Antigravity/Gemini 5H & 7D 额度，无需额外登录 CLI），若未安装 Cockpit Tools 则自动回退到 `codex` / `agy` CLI：
 
 ```bash
 python codex_display_control.py --host clockwise.local
 ```
 
-或仅在后台运行额度推送桥接脚本：
+或单独运行额度推送桥接脚本（支持 `--source auto|cockpit|cli`、`--refresh`、`--once`）：
 
 ```bash
 python codex_display_bridge.py --host clockwise.local --interval 60
@@ -63,7 +64,10 @@ python codex_display_bridge.py --host clockwise.local --interval 60
 
 ## 通信协议
 
-- **UDP 端口 `42190`**：PC 端发送 9 字节报文 `!3sHBHB`（魔数 `CQ1` + 两个窗口的大端分钟数与剩余百分比 `0..100`，`255` 表示不可用），点阵屏校验通过后回复 `CQ1+`。
+- **UDP 端口 `42190`**：
+  - `CQ2`（15 字节，`!3sHBHBHBHB`）：魔数 `CQ2` + Codex（5H、7D）+ Gemini（5H、7D）的大端分钟数与剩余百分比（`0..100`，`255` 表示不可用），校验通过后回复 `CQ2+`。
+  - `CQ0`（3 字节）：通知设备电脑即将关机/休眠，立即切换至待机钟表模式并回复 `CQ0+`（亦支持 3 分钟无心跳自动切换）。
+  - 兼容旧版 `CQ1`（9 字节，仅 Codex，回复 `CQ1+`）。
 - **HTTP 端口 `80`**：
   - `GET /`：内置网页控制端
   - `GET /get`：通过 `X-*` 响应头返回当前配置（`204 No Content`）

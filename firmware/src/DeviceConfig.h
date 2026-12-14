@@ -7,6 +7,7 @@ struct DeviceConfig
 {
   static constexpr const char *kNamespace = "clockwise";
   static constexpr uint8_t kThemeCount = 5;
+  static constexpr uint8_t kModeCount = 2;  // 0 = Auto (Quota / Standby Clock), 1 = Always Clock
 
   static constexpr const char *kSwapBlueGreen = "swapBlueGreen";
   static constexpr const char *kSwapBlueRed = "swapBlueRed";
@@ -21,6 +22,9 @@ struct DeviceConfig
   static constexpr const char *kI2cSpeed = "i2cSpeed";
   static constexpr const char *kEPin = "E_pin";
   static constexpr const char *kCodexTheme = "codexTheme";
+  static constexpr const char *kDisplayMode = "displayMode";
+  static constexpr const char *kNtpServer = "ntpServer";
+  static constexpr const char *kManualPosix = "manualPosix";
 
   Preferences preferences;
 
@@ -37,6 +41,9 @@ struct DeviceConfig
   uint32_t i2cSpeed = 8000000;
   uint8_t ePin = 18;
   uint8_t codexTheme = 0;
+  uint8_t displayMode = 0;
+  String ntpServer = "ntp.aliyun.com";
+  String posixTz = "CST-8";
 
   DeviceConfig()
   {
@@ -64,6 +71,9 @@ struct DeviceConfig
     preferences.putUInt(kI2cSpeed, i2cSpeed);
     preferences.putUInt(kEPin, ePin);
     preferences.putUChar(kCodexTheme, codexTheme);
+    preferences.putUChar(kDisplayMode, displayMode);
+    preferences.putString(kNtpServer, ntpServer);
+    preferences.putString(kManualPosix, posixTz);
   }
 
   void load()
@@ -86,5 +96,15 @@ struct DeviceConfig
     ePin = static_cast<uint8_t>(preferences.getUInt(kEPin, 18));
     const uint8_t savedTheme = preferences.getUChar(kCodexTheme, 0);
     codexTheme = savedTheme < kThemeCount ? savedTheme : 0;
+    const uint8_t savedMode = preferences.getUChar(kDisplayMode, 0);
+    displayMode = savedMode < kModeCount ? savedMode : 0;
+    ntpServer = preferences.getString(kNtpServer, "ntp.aliyun.com");
+    if (ntpServer.isEmpty()) {
+      ntpServer = "ntp.aliyun.com";
+    }
+    posixTz = preferences.getString(kManualPosix, "CST-8");
+    if (posixTz.isEmpty()) {
+      posixTz = "CST-8";
+    }
   }
 };

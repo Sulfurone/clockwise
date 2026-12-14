@@ -39,6 +39,7 @@ class PanelSettings:
     scene: int
     brightness: int
     rotation: int
+    display_mode: int = 0
 
 
 class PanelClient:
@@ -76,6 +77,7 @@ class PanelClient:
                 scene=int(config["x-codextheme"]),
                 brightness=int(config["x-displaybright"]),
                 rotation=int(config["x-displayrotation"]),
+                display_mode=int(config.get("x-displaymode", "0")),
             )
         except (KeyError, ValueError) as error:
             raise RuntimeError("点阵屏返回的设置不完整") from error
@@ -85,6 +87,10 @@ class PanelClient:
 
     def set_scene(self, scene):
         self.set("codexTheme", scene)
+        return self.read()
+
+    def set_mode(self, mode):
+        self.set("displayMode", mode)
         return self.read()
 
     def set_display(self, brightness, rotation):
@@ -132,10 +138,12 @@ class ControlApp:
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.pending = None
         self.connected = False
+        self.display_mode = 0
         self.buttons = []
         self.brightness = tk.DoubleVar(value=32)
         self.brightness_text = tk.StringVar(value="32")
         self.rotation = tk.StringVar(value="0°")
+        self.clock_mode_text = tk.StringVar(value="时钟模式：关")
         self.connection = tk.StringVar(value="正在连接")
         self.status = tk.StringVar(value="正在读取设备设置…")
         self.build()
@@ -144,9 +152,9 @@ class ControlApp:
 
     def build(self):
         root = self.root
-        root.title("Codex 点阵屏 · 上位机")
-        root.geometry("850x346")
-        root.minsize(804, 346)
+        root.title("Codex & Gemini 点阵屏 · 上位机")
+        root.geometry("850x378")
+        root.minsize(804, 378)
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", font=("Microsoft YaHei UI", 10))
@@ -160,14 +168,24 @@ class ControlApp:
         style.map("Scene.TButton", background=[("active", "#364354")],
                   foreground=[("disabled", "#8492a0")])
         style.map("Chosen.Scene.TButton", background=[("active", "#cff6dc")])
+        style.configure("Mode.TButton", background="#252e3a", foreground="#edf5fd",
+                        borderwidth=1, padding=(12, 6))
+        style.configure("On.Mode.TButton", background="#b5eccd", foreground="#123624",
+                        borderwidth=1, padding=(12, 6))
+        style.map("Mode.TButton", background=[("active", "#364354")],
+                  foreground=[("disabled", "#8492a0")])
+        style.map("On.Mode.TButton", background=[("active", "#cff6dc")])
         style.configure("Panel.Horizontal.TScale", background="#121923", troughcolor="#405165")
 
         frame = ttk.Frame(root, padding=22, style="Panel.TFrame")
         frame.pack(fill="both", expand=True)
         header = ttk.Frame(frame, style="Panel.TFrame")
         header.pack(fill="x")
-        ttk.Label(header, text="Codex 点阵屏", style="Title.Panel.TLabel").pack(side="left")
+        ttk.Label(header, text="Codex & Gemini 点阵屏", style="Title.Panel.TLabel").pack(side="left")
         ttk.Label(header, textvariable=self.connection, style="Panel.TLabel").pack(side="right")
+        self.clock_button = ttk.Button(header, textvariable=self.clock_mode_text,
+                                       style="Mode.TButton", command=self.toggle_clock_mode)
+        self.clock_button.pack(side="right", padx=(0, 12))
         ttk.Label(frame, text=self.host, style="Muted.Panel.TLabel").pack(anchor="w", pady=(2, 13))
 
         ttk.Label(frame, text="背景", style="Panel.TLabel").pack(anchor="w", pady=(0, 7))
@@ -209,6 +227,7 @@ class ControlApp:
         enabled = "normal" if self.connected and not busy else "disabled"
         for button in self.buttons:
             button.configure(state=enabled)
+        self.clock_button.configure(state=enabled)
         self.slider.configure(state=enabled)
         self.apply_button.configure(state=enabled)
         self.directions.configure(state="readonly" if enabled == "normal" else "disabled")
@@ -232,13 +251,21 @@ class ControlApp:
             if not (0 <= settings.scene < len(self.scenes) and 0 <= settings.rotation < len(ROTATIONS)):
                 raise ValueError("设备返回了未知的背景或方向")
             self.connected = True
+            self.display_mode = 1 if settings.display_mode == 1 else 0
             self.connection.set("已连接")
             for index, button in enumerate(self.buttons):
                 button.configure(style="Chosen.Scene.TButton" if index == settings.scene else "Scene.TButton")
+            if self.display_mode == 1:
+                self.clock_mode_text.set("时钟模式：开")
+                self.clock_button.configure(style="On.Mode.TButton")
+            else:
+                self.clock_mode_text.set("时钟模式：关")
+                self.clock_button.configure(style="Mode.TButton")
             self.brightness.set(settings.brightness)
             self.brightness_text.set(str(settings.brightness))
             self.rotation.set(ROTATIONS[settings.rotation])
-            self.status.set(f"当前背景　{self.scenes[settings.scene][0]}")
+            mode_label = "常驻时钟" if self.display_mode == 1 else "自动额度"
+            self.status.set(f"当前背景　{self.scenes[settings.scene][0]}　·　模式：{mode_label}")
         except (OSError, HTTPException, RuntimeError, ValueError) as error:
             self.connected = False
             self.connection.set("未连接")
@@ -252,6 +279,11 @@ class ControlApp:
     def select(self, scene):
         name = self.scenes[scene][0]
         self.submit(f"正在切换到{name}…", lambda: self.client.set_scene(scene))
+
+    def toggle_clock_mode(self):
+        target = 0 if self.display_mode == 1 else 1
+        label = "常驻时钟模式" if target == 1 else "自动额度模式"
+        self.submit(f"正在切换到{label}…", lambda: self.client.set_mode(target))
 
     def apply_display(self):
         brightness = round(self.brightness.get())

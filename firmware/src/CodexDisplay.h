@@ -2,6 +2,7 @@
 
 #include <Adafruit_GFX.h>
 #include <WiFiUdp.h>
+#include <time.h>
 #include "CodexBackground.h"
 
 class CodexDisplay
@@ -31,9 +32,11 @@ public:
     }
     if (fresh_ && now - receivedAt_ >= staleAfterMs) {
       fresh_ = false;
+      Serial.println("[Quota] PC offline timeout -> switching to standby clock");
       needsRender = true;
     }
-    if (shownTheme_ != DeviceConfig::instance().codexTheme) {
+    if (shownTheme_ != DeviceConfig::instance().codexTheme ||
+        shownMode_ != DeviceConfig::instance().displayMode) {
       needsRender = true;
     }
     if (now - lastFrameAt_ >= frameIntervalMs) {
@@ -52,16 +55,21 @@ private:
   static constexpr unsigned long staleAfterMs = 180000UL;
   static constexpr unsigned long frameIntervalMs = 80UL;
   static constexpr uint8_t unavailable = 255;
+  static constexpr time_t kMinValidEpoch = 1700000000;
+
+  enum Provider : size_t {
+    kCodex = 0,
+    kGemini = 1,
+  };
 
   struct Window {
     uint16_t minutes = 0;
     uint8_t remaining = unavailable;
   };
 
-  struct BarPalette {
+  struct BarColors {
     uint16_t start;
     uint16_t end;
-    uint16_t pill;
   };
 
   void startReceiver(unsigned long now)
@@ -69,100 +77,215 @@ private:
     lastListenAttempt_ = now;
     listening_ = udp_.begin(udpPort) != 0;
     if (listening_) {
-      Serial.printf("[Codex] listening for LAN updates on UDP %u\n", static_cast<unsigned>(udpPort));
+      Serial.printf("[Quota] listening for LAN updates on UDP %u\n", static_cast<unsigned>(udpPort));
+    }
+  }
+
+  static bool decodeWindows(const uint8_t *src, Window *dst, size_t count)
+  {
+    for (size_t i = 0; i < count; ++i) {
+      const uint8_t *data = src + i * 3;
+      dst[i].minutes = (static_cast<uint16_t>(data[0]) << 8) | data[1];
+      dst[i].remaining = data[2];
+      if (dst[i].remaining > 100 && dst[i].remaining != unavailable) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void sendAck(const char *ack)
+  {
+    if (udp_.beginPacket(udp_.remoteIP(), udp_.remotePort())) {
+      udp_.write(reinterpret_cast<const uint8_t *>(ack), 4);
+      udp_.endPacket();
     }
   }
 
   bool receive(unsigned long now)
   {
-    // CQ1 followed by two windows: big-endian duration in minutes, then remaining percent.
-    uint8_t packet[9];
+    // CQ0 (3B):  PC shutting down / standby -> ACK "CQ0+" and switch to clock immediately
+    // CQ1 (9B):  Codex [primary, secondary] -> ACK "CQ1+"
+    // CQ2 (15B): Codex [primary, secondary] + Gemini [primary, secondary] -> ACK "CQ2+"
+    uint8_t packet[15];
     const int size = udp_.parsePacket();
     if (size == 0) {
       return false;
     }
-    if (size != sizeof(packet)) {
+    if (size != 3 && size != 9 && size != 15) {
       udp_.flush();
       return false;
     }
-    if (udp_.read(packet, sizeof(packet)) != sizeof(packet) || memcmp(packet, "CQ1", 3) != 0) {
+    if (udp_.read(packet, size) != size) {
       return false;
     }
 
-    bool changed = !fresh_;
-    Window incoming[2];
-    for (size_t i = 0; i < 2; ++i) {
-      const uint8_t *data = packet + 3 + i * 3;
-      incoming[i].minutes = (static_cast<uint16_t>(data[0]) << 8) | data[1];
-      incoming[i].remaining = data[2];
-      if (incoming[i].remaining > 100 && incoming[i].remaining != unavailable) {
+    if (size == 3 && memcmp(packet, "CQ0", 3) == 0) {
+      const bool wasFresh = fresh_;
+      fresh_ = false;
+      sendAck("CQ0+");
+      if (wasFresh) {
+        Serial.println("[Quota] PC standby received -> switching to clock");
+      }
+      return wasFresh;
+    }
+
+    const bool isV2 = (size == 15 && memcmp(packet, "CQ2", 3) == 0);
+    const bool isV1 = (size == 9 && memcmp(packet, "CQ1", 3) == 0);
+    if (!isV2 && !isV1) {
+      return false;
+    }
+
+    Window incoming[2][2];
+    if (!decodeWindows(packet + 3, incoming[kCodex], 2)) {
+      return false;
+    }
+    if (isV2) {
+      if (!decodeWindows(packet + 9, incoming[kGemini], 2)) {
         return false;
       }
-      changed |= incoming[i].remaining != windows_[i].remaining ||
-                 incoming[i].minutes != windows_[i].minutes;
+    } else {
+      incoming[kGemini][0] = {};
+      incoming[kGemini][1] = {};
+    }
+
+    bool changed = !fresh_;
+    for (size_t p = 0; p < 2; ++p) {
+      for (size_t w = 0; w < 2; ++w) {
+        changed |= incoming[p][w].remaining != windows_[p][w].remaining ||
+                   incoming[p][w].minutes != windows_[p][w].minutes;
+      }
     }
 
     const bool wasFresh = fresh_;
-    windows_[0] = incoming[0];
-    windows_[1] = incoming[1];
-    receivedAt_ = now;
-    fresh_ = true;
-
-    for (size_t i = 0; i < 2; ++i) {
-      if (!wasFresh || !barInitialized_[i]) {
-        displayedPct_[i] = windows_[i].remaining == unavailable ? 0 : windows_[i].remaining;
-        barInitialized_[i] = windows_[i].remaining != unavailable;
+    for (size_t p = 0; p < 2; ++p) {
+      for (size_t w = 0; w < 2; ++w) {
+        windows_[p][w] = incoming[p][w];
+        if (!wasFresh || !barInitialized_[p][w]) {
+          displayedPct_[p][w] = windows_[p][w].remaining == unavailable ? 0 : windows_[p][w].remaining;
+          barInitialized_[p][w] = windows_[p][w].remaining != unavailable;
+        }
       }
     }
 
+    receivedAt_ = now;
+    fresh_ = true;
+
     if (changed) {
-      Serial.printf("[Codex] updated: %um=%u, %um=%u\n",
-                    static_cast<unsigned>(windows_[0].minutes), static_cast<unsigned>(windows_[0].remaining),
-                    static_cast<unsigned>(windows_[1].minutes), static_cast<unsigned>(windows_[1].remaining));
+      Serial.printf("[Quota] Codex(%u/%u) Gemini(%u/%u)\n",
+                    static_cast<unsigned>(windows_[kCodex][0].remaining),
+                    static_cast<unsigned>(windows_[kCodex][1].remaining),
+                    static_cast<unsigned>(windows_[kGemini][0].remaining),
+                    static_cast<unsigned>(windows_[kGemini][1].remaining));
     }
-    if (udp_.beginPacket(udp_.remoteIP(), udp_.remotePort())) {
-      udp_.write(reinterpret_cast<const uint8_t *>("CQ1+"), 4);
-      udp_.endPacket();
-    }
+
+    sendAck(isV2 ? "CQ2+" : "CQ1+");
     return changed;
   }
 
   void stepAnimations()
   {
-    for (size_t i = 0; i < 2; ++i) {
-      if (!fresh_ || windows_[i].remaining == unavailable) {
-        barInitialized_[i] = false;
-        continue;
-      }
-      const uint8_t target = windows_[i].remaining;
-      if (displayedPct_[i] < target) {
-        const uint8_t delta = static_cast<uint8_t>(target - displayedPct_[i]);
-        displayedPct_[i] = static_cast<uint8_t>(displayedPct_[i] + (delta > 4 ? 4 : 1));
-      } else if (displayedPct_[i] > target) {
-        const uint8_t delta = static_cast<uint8_t>(displayedPct_[i] - target);
-        displayedPct_[i] = static_cast<uint8_t>(displayedPct_[i] - (delta > 4 ? 4 : 1));
+    for (size_t p = 0; p < 2; ++p) {
+      for (size_t w = 0; w < 2; ++w) {
+        if (!fresh_ || windows_[p][w].remaining == unavailable) {
+          barInitialized_[p][w] = false;
+          continue;
+        }
+        const uint8_t target = windows_[p][w].remaining;
+        if (displayedPct_[p][w] < target) {
+          const uint8_t delta = static_cast<uint8_t>(target - displayedPct_[p][w]);
+          displayedPct_[p][w] = static_cast<uint8_t>(displayedPct_[p][w] + (delta > 4 ? 4 : 1));
+        } else if (displayedPct_[p][w] > target) {
+          const uint8_t delta = static_cast<uint8_t>(displayedPct_[p][w] - target);
+          displayedPct_[p][w] = static_cast<uint8_t>(displayedPct_[p][w] - (delta > 4 ? 4 : 1));
+        }
       }
     }
   }
 
-  static BarPalette paletteFor(uint8_t remaining)
+  static BarColors primaryBarColors(Provider provider, uint8_t remaining)
+  {
+    using codex_gfx::rgb565;
+    if (remaining <= 15) {
+      return {rgb565(228, 36, 56), rgb565(255, 98, 110)};
+    }
+    if (remaining <= 35) {
+      return {rgb565(240, 126, 24), rgb565(255, 214, 72)};
+    }
+    if (provider == kGemini) {
+      return {rgb565(62, 142, 255), rgb565(136, 216, 255)};
+    }
+    return {rgb565(18, 198, 130), rgb565(96, 255, 178)};
+  }
+
+  static BarColors secondaryBarColors(Provider provider, uint8_t remaining)
+  {
+    using codex_gfx::rgb565;
+    if (remaining <= 15) {
+      return {rgb565(168, 24, 44), rgb565(220, 62, 78)};
+    }
+    if (remaining <= 35) {
+      return {rgb565(186, 92, 18), rgb565(228, 162, 42)};
+    }
+    if (provider == kGemini) {
+      return {rgb565(116, 70, 220), rgb565(194, 132, 255)};
+    }
+    return {rgb565(16, 126, 148), rgb565(64, 212, 224)};
+  }
+
+  static uint16_t pillColorFor(Provider provider, uint8_t remaining)
   {
     using codex_gfx::rgb565;
     if (remaining == unavailable) {
-      return {rgb565(64, 78, 98), rgb565(88, 104, 128), rgb565(76, 90, 110)};
+      return rgb565(74, 88, 108);
     }
     if (remaining <= 15) {
-      return {rgb565(224, 34, 54), rgb565(255, 96, 108), rgb565(255, 76, 88)};
+      return rgb565(255, 76, 88);
     }
     if (remaining <= 35) {
-      return {rgb565(238, 124, 24), rgb565(255, 214, 72), rgb565(255, 186, 52)};
+      return rgb565(255, 186, 52);
     }
-    return {rgb565(18, 192, 128), rgb565(92, 255, 174), rgb565(56, 236, 156)};
+    return provider == kGemini ? rgb565(108, 176, 255) : rgb565(56, 236, 158);
   }
 
   static int16_t digitWidth(uint8_t digit)
   {
     return digit == 1 ? 3 : 4;
+  }
+
+  void drawDigit5x9(int16_t x, int16_t y, uint8_t digit, uint16_t color)
+  {
+    static constexpr uint8_t kClockGlyphs[10][9] = {
+      {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},  // 0
+      {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F},  // 1
+      {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10, 0x1F},  // 2
+      {0x0E, 0x11, 0x01, 0x01, 0x06, 0x01, 0x01, 0x11, 0x0E},  // 3
+      {0x11, 0x11, 0x11, 0x11, 0x1F, 0x01, 0x01, 0x01, 0x01},  // 4
+      {0x1F, 0x10, 0x10, 0x1E, 0x01, 0x01, 0x01, 0x11, 0x0E},  // 5
+      {0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11, 0x0E},  // 6
+      {0x1F, 0x01, 0x02, 0x02, 0x04, 0x04, 0x08, 0x08, 0x08},  // 7
+      {0x0E, 0x11, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x11, 0x0E},  // 8
+      {0x0E, 0x11, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x11, 0x0E},  // 9
+    };
+    if (digit > 9) {
+      return;
+    }
+    for (int16_t row = 0; row < 9; ++row) {
+      const uint8_t bits = kClockGlyphs[digit][row];
+      for (int16_t col = 0; col < 5; ++col) {
+        if (bits & (16 >> col)) {
+          codex_gfx::blendPixel(frame_, x + col + 1, y + row + 1, 0x0000, 155);
+        }
+      }
+    }
+    for (int16_t row = 0; row < 9; ++row) {
+      const uint8_t bits = kClockGlyphs[digit][row];
+      for (int16_t col = 0; col < 5; ++col) {
+        if (bits & (16 >> col)) {
+          codex_gfx::putPixel(frame_, x + col, y + row, color);
+        }
+      }
+    }
   }
 
   void drawDigit4x7(int16_t x, int16_t y, uint8_t digit, uint16_t color)
@@ -201,26 +324,34 @@ private:
 
   void drawGlyph3x5(int16_t x, int16_t y, char ch, uint16_t color)
   {
-    static constexpr uint8_t kGlyph5[5] = {0x7, 0x4, 0x7, 0x1, 0x7};
-    static constexpr uint8_t kGlyphH[5] = {0x5, 0x5, 0x7, 0x5, 0x5};
-    static constexpr uint8_t kGlyph7[5] = {0x7, 0x1, 0x2, 0x2, 0x2};
-    static constexpr uint8_t kGlyphD[5] = {0x6, 0x5, 0x5, 0x5, 0x6};
-    static constexpr uint8_t kGlyph1[5] = {0x2, 0x6, 0x2, 0x2, 0x7};
-    static constexpr uint8_t kGlyph2[5] = {0x7, 0x1, 0x7, 0x4, 0x7};
+    static constexpr uint8_t kDigits[10][5] = {
+      {0x7, 0x5, 0x5, 0x5, 0x7},  // 0
+      {0x2, 0x6, 0x2, 0x2, 0x7},  // 1
+      {0x7, 0x1, 0x7, 0x4, 0x7},  // 2
+      {0x7, 0x1, 0x7, 0x1, 0x7},  // 3
+      {0x5, 0x5, 0x7, 0x1, 0x1},  // 4
+      {0x7, 0x4, 0x7, 0x1, 0x7},  // 5
+      {0x7, 0x4, 0x7, 0x5, 0x7},  // 6
+      {0x7, 0x1, 0x2, 0x2, 0x2},  // 7
+      {0x7, 0x5, 0x7, 0x5, 0x7},  // 8
+      {0x7, 0x5, 0x7, 0x1, 0x7},  // 9
+    };
+    static constexpr uint8_t kGlyphC[5] = {0x7, 0x4, 0x4, 0x4, 0x7};
+    static constexpr uint8_t kGlyphX[5] = {0x5, 0x5, 0x2, 0x5, 0x5};
     static constexpr uint8_t kGlyphPct[5] = {0x5, 0x1, 0x2, 0x4, 0x5};
     static constexpr uint8_t kGlyphDash[5] = {0x0, 0x0, 0x7, 0x0, 0x0};
 
     const uint8_t *glyph = nullptr;
-    switch (ch) {
-      case '5': glyph = kGlyph5; break;
-      case 'H': glyph = kGlyphH; break;
-      case '7': glyph = kGlyph7; break;
-      case 'D': glyph = kGlyphD; break;
-      case '1': glyph = kGlyph1; break;
-      case '2': glyph = kGlyph2; break;
-      case '%': glyph = kGlyphPct; break;
-      case '-': glyph = kGlyphDash; break;
-      default: return;
+    if (ch >= '0' && ch <= '9') {
+      glyph = kDigits[ch - '0'];
+    } else {
+      switch (ch) {
+        case 'C': glyph = kGlyphC; break;
+        case 'X': glyph = kGlyphX; break;
+        case '%': glyph = kGlyphPct; break;
+        case '-': glyph = kGlyphDash; break;
+        default: return;
+      }
     }
 
     for (int16_t row = 0; row < 5; ++row) {
@@ -236,6 +367,156 @@ private:
           codex_gfx::putPixel(frame_, x + col, y + row, color);
         }
       }
+    }
+  }
+
+  void drawGlyphG4x5(int16_t x, int16_t y, uint16_t color)
+  {
+    static constexpr uint8_t kGlyphG[5] = {0x7, 0x8, 0xB, 0x9, 0x7};
+    for (int16_t row = 0; row < 5; ++row) {
+      for (int16_t col = 0; col < 4; ++col) {
+        if (kGlyphG[row] & (8 >> col)) {
+          codex_gfx::blendPixel(frame_, x + col + 1, y + row + 1, 0x0000, 140);
+        }
+      }
+    }
+    for (int16_t row = 0; row < 5; ++row) {
+      for (int16_t col = 0; col < 4; ++col) {
+        if (kGlyphG[row] & (8 >> col)) {
+          codex_gfx::putPixel(frame_, x + col, y + row, color);
+        }
+      }
+    }
+  }
+
+  void drawGeminiSparkle(int16_t x, int16_t y, bool active)
+  {
+    using codex_gfx::blend565;
+    using codex_gfx::blendPixel;
+    using codex_gfx::putPixel;
+    using codex_gfx::rgb565;
+
+    const uint8_t pulse = active ? codex_gfx::triangleWave(frameTick_, 30) : 0;
+    uint16_t blue = rgb565(82, 164, 255);
+    uint16_t violet = rgb565(192, 126, 255);
+    uint16_t mid = rgb565(156, 178, 255);
+    uint16_t core = blend565(rgb565(204, 224, 255), rgb565(255, 255, 255), pulse);
+
+    if (!active) {
+      blue = blend565(blue, 0x0000, 130);
+      violet = blend565(violet, 0x0000, 130);
+      mid = blend565(mid, 0x0000, 130);
+      core = blend565(core, 0x0000, 110);
+    }
+
+    blendPixel(frame_, x + 3, y + 1, 0x0000, 130);
+    blendPixel(frame_, x + 1, y + 3, 0x0000, 130);
+    blendPixel(frame_, x + 3, y + 3, 0x0000, 130);
+    blendPixel(frame_, x + 5, y + 3, 0x0000, 130);
+    blendPixel(frame_, x + 3, y + 5, 0x0000, 130);
+
+    putPixel(frame_, x + 2, y + 0, blue);
+    putPixel(frame_, x + 2, y + 1, mid);
+    putPixel(frame_, x + 0, y + 2, blue);
+    putPixel(frame_, x + 1, y + 2, mid);
+    putPixel(frame_, x + 2, y + 2, core);
+    putPixel(frame_, x + 3, y + 2, mid);
+    putPixel(frame_, x + 4, y + 2, violet);
+    putPixel(frame_, x + 2, y + 3, mid);
+    putPixel(frame_, x + 2, y + 4, violet);
+
+    const uint8_t diagAlpha = active ? static_cast<uint8_t>(65 + pulse / 4) : 35;
+    blendPixel(frame_, x + 1, y + 1, blue, diagAlpha);
+    blendPixel(frame_, x + 3, y + 1, mid, diagAlpha);
+    blendPixel(frame_, x + 1, y + 3, mid, diagAlpha);
+    blendPixel(frame_, x + 3, y + 3, violet, diagAlpha);
+  }
+
+  void drawStandbyClock(const codex_gfx::ThemeStyle &style)
+  {
+    using codex_gfx::blend565;
+    using codex_gfx::blendPixel;
+    using codex_gfx::putPixel;
+    using codex_gfx::rgb565;
+
+    const time_t nowEpoch = time(nullptr);
+    const bool timeValid = nowEpoch >= kMinValidEpoch;
+    const uint16_t digitColor = rgb565(246, 250, 255);
+    const uint8_t colonPulse = codex_gfx::triangleWave(frameTick_, 25);  // ~2s smooth breath
+    const uint16_t colonColor = blend565(style.trackColor, style.labelColor,
+                                         static_cast<uint8_t>(85 + (colonPulse * 170U) / 255U));
+
+    if (!timeValid) {
+      // Waiting for SNTP sync: centered "--:--" + gentle scanning bar
+      const uint16_t dim = rgb565(132, 146, 168);
+      for (int16_t dx = 0; dx < 4; ++dx) {
+        putPixel(frame_, 3 + dx, 7, dim);
+        putPixel(frame_, 9 + dx, 7, dim);
+        putPixel(frame_, 19 + dx, 7, dim);
+        putPixel(frame_, 25 + dx, 7, dim);
+      }
+      putPixel(frame_, 15, 5, colonColor);
+      putPixel(frame_, 16, 5, colonColor);
+      putPixel(frame_, 15, 9, colonColor);
+      putPixel(frame_, 16, 9, colonColor);
+
+      const int16_t scan = static_cast<int16_t>(codex_gfx::triangleWave(frameTick_, 36) * 24 / 255U);
+      for (int16_t x = 2; x <= 29; ++x) {
+        putPixel(frame_, x, 20, style.trackColor);
+      }
+      putPixel(frame_, 2 + scan, 20, blend565(style.trackColor, style.labelColor, 140));
+      putPixel(frame_, 3 + scan, 20, style.labelColor);
+      putPixel(frame_, 4 + scan, 20, blend565(style.trackColor, style.labelColor, 140));
+      return;
+    }
+
+    struct tm localTime;
+    localtime_r(&nowEpoch, &localTime);
+
+    const uint8_t hour = static_cast<uint8_t>(localTime.tm_hour);
+    const uint8_t minute = static_cast<uint8_t>(localTime.tm_min);
+    const uint8_t month = static_cast<uint8_t>(localTime.tm_mon + 1);
+    const uint8_t day = static_cast<uint8_t>(localTime.tm_mday);
+    // Convert tm_wday (0=Sun..6=Sat) -> Mon=0..Sun=6
+    const int16_t weekday = (localTime.tm_wday + 6) % 7;
+
+    // Big centered 5x9 HH:MM at y = 3..11 (x = 2..29)
+    drawDigit5x9(2, 3, hour / 10, digitColor);
+    drawDigit5x9(8, 3, hour % 10, digitColor);
+    drawDigit5x9(19, 3, minute / 10, digitColor);
+    drawDigit5x9(25, 3, minute % 10, digitColor);
+
+    // Smoothly breathing 2x2 colon dots at x = 15..16
+    for (int16_t dy = 0; dy < 2; ++dy) {
+      for (int16_t dx = 0; dx < 2; ++dx) {
+        blendPixel(frame_, 15 + dx + 1, 5 + dy + 1, 0x0000, 120);
+        blendPixel(frame_, 15 + dx + 1, 9 + dy + 1, 0x0000, 120);
+        putPixel(frame_, 15 + dx, 5 + dy, colonColor);
+        putPixel(frame_, 15 + dx, 9 + dy, colonColor);
+      }
+    }
+
+    // Crisp centered 3x5 date "MM-DD" at y = 14..18 (width 19px, x = 6..24)
+    const uint16_t dateColor = style.labelColor;
+    const uint16_t dashColor = style.unitColor;
+    drawGlyph3x5(6, 14, static_cast<char>('0' + month / 10), dateColor);
+    drawGlyph3x5(10, 14, static_cast<char>('0' + month % 10), dateColor);
+    drawGlyph3x5(14, 14, '-', dashColor);
+    drawGlyph3x5(18, 14, static_cast<char>('0' + day / 10), dateColor);
+    drawGlyph3x5(22, 14, static_cast<char>('0' + day % 10), dateColor);
+
+    // 7-day Mon..Sun indicator dashes at y = 20 (7 x 3px + 6 x 1px gap = 27px, x = 2..28)
+    for (int16_t d = 0; d < 7; ++d) {
+      const int16_t x0 = 2 + d * 4;
+      const bool isToday = (d == weekday);
+      const bool isWeekend = (d >= 5);
+      uint16_t col = isWeekend ? blend565(style.trackColor, style.unitColor, 75) : style.trackColor;
+      if (isToday) {
+        col = blend565(style.labelColor, 0xFFFF, 64);
+      }
+      putPixel(frame_, x0, 20, col);
+      putPixel(frame_, x0 + 1, 20, col);
+      putPixel(frame_, x0 + 2, 20, col);
     }
   }
 
@@ -278,7 +559,8 @@ private:
     drawGlyph3x5(cursor, y + 2, '%', style.unitColor);
   }
 
-  void drawProgressBar(int16_t y, uint8_t remaining, uint8_t shownPct, const codex_gfx::ThemeStyle &style)
+  void drawSingleLayer(int16_t y, uint8_t remaining, uint8_t shownPct, const BarColors &colors,
+                       uint16_t trackColor, uint16_t tickColor, uint16_t scanColor, bool showScan)
   {
     using codex_gfx::blend565;
     using codex_gfx::putPixel;
@@ -286,21 +568,20 @@ private:
 
     constexpr int16_t left = 1;
     constexpr int16_t width = 30;
-    const BarPalette pal = paletteFor(remaining);
 
     for (int16_t dx = 0; dx < width; ++dx) {
-      const int16_t x = left + dx;
       const bool isTick = (dx == 7 || dx == 15 || dx == 22);
-      putPixel(frame_, x, y, style.trackColor);
-      putPixel(frame_, x, y + 1, isTick ? style.tickColor : blend565(style.trackColor, 0x0000, 70));
+      putPixel(frame_, left + dx, y, isTick ? tickColor : trackColor);
     }
 
     if (remaining == unavailable) {
-      const int16_t scan = static_cast<int16_t>(codex_gfx::triangleWave(frameTick_, 40) * (width - 3) / 255U);
-      const uint16_t pulse = blend565(style.trackColor, style.labelColor, 140);
-      putPixel(frame_, left + scan, y, pulse);
-      putPixel(frame_, left + scan + 1, y, style.labelColor);
-      putPixel(frame_, left + scan + 2, y, pulse);
+      if (showScan) {
+        const int16_t scan = static_cast<int16_t>(codex_gfx::triangleWave(frameTick_, 40) * (width - 3) / 255U);
+        const uint16_t edge = blend565(trackColor, scanColor, 140);
+        putPixel(frame_, left + scan, y, edge);
+        putPixel(frame_, left + scan + 1, y, scanColor);
+        putPixel(frame_, left + scan + 2, y, edge);
+      }
       return;
     }
 
@@ -308,59 +589,85 @@ private:
       const uint8_t blink = codex_gfx::triangleWave(frameTick_, 16);
       const uint16_t alert = blend565(rgb565(160, 20, 32), rgb565(255, 88, 96), blink);
       putPixel(frame_, left, y, alert);
-      putPixel(frame_, left, y + 1, blend565(alert, 0x0000, 90));
       return;
     }
 
     const int16_t filled = shownPct == 0 ? 1 : (width * shownPct + 99) / 100;
     for (int16_t dx = 0; dx < filled; ++dx) {
       const uint8_t grad = width > 1 ? static_cast<uint8_t>((dx * 255) / (width - 1)) : 255;
-      uint16_t topColor = blend565(pal.start, pal.end, grad);
+      uint16_t c = blend565(colors.start, colors.end, grad);
       if (dx == filled - 1) {
-        topColor = blend565(topColor, 0xFFFF, 92);
+        c = blend565(c, 0xFFFF, 88);
       }
-      const uint16_t bottomColor = blend565(topColor, 0x0000, 108);
-      putPixel(frame_, left + dx, y, topColor);
-      putPixel(frame_, left + dx, y + 1, bottomColor);
+      putPixel(frame_, left + dx, y, c);
     }
   }
 
-  void drawRow(size_t index, int16_t y, const char *label, const codex_gfx::ThemeStyle &style)
+  void drawProviderRow(Provider provider, int16_t y, const codex_gfx::ThemeStyle &style)
   {
-    const uint8_t remaining = fresh_ ? windows_[index].remaining : unavailable;
-    const BarPalette pal = paletteFor(remaining);
+    using codex_gfx::blend565;
+    using codex_gfx::putPixel;
+    using codex_gfx::rgb565;
+
+    const uint8_t rem5h = fresh_ ? windows_[provider][0].remaining : unavailable;
+    const uint8_t rem7d = fresh_ ? windows_[provider][1].remaining : unavailable;
+    const uint8_t headline = rem5h != unavailable ? rem5h : rem7d;
+    const uint16_t pill = pillColorFor(provider, headline);
 
     for (int16_t dy = 0; dy < 5; ++dy) {
-      const uint16_t c = (dy == 0 || dy == 4) ? codex_gfx::blend565(pal.pill, 0x0000, 80) : pal.pill;
-      codex_gfx::putPixel(frame_, 1, y + 1 + dy, c);
+      const uint16_t c = (dy == 0 || dy == 4) ? blend565(pill, 0x0000, 80) : pill;
+      putPixel(frame_, 1, y + 1 + dy, c);
     }
 
-    const uint16_t labelColor = remaining == unavailable ? codex_gfx::blend565(style.labelColor, 0x0000, 110)
-                                                         : style.labelColor;
-    int16_t lx = 3;
-    for (const char *p = label; *p != '\0'; ++p) {
-      drawGlyph3x5(lx, y + 1, *p, labelColor);
-      lx += 4;
+    if (provider == kCodex) {
+      const uint16_t base = blend565(rgb565(92, 242, 204), style.labelColor, 64);
+      const uint16_t col = headline == unavailable ? blend565(base, 0x0000, 115) : base;
+      drawGlyph3x5(3, y + 1, 'C', col);
+      drawGlyph3x5(7, y + 1, 'X', col);
+    } else {
+      drawGeminiSparkle(3, y + 1, headline != unavailable);
+      const uint16_t base = rgb565(178, 200, 255);
+      const uint16_t col = headline == unavailable ? blend565(base, 0x0000, 120) : base;
+      drawGlyphG4x5(9, y + 1, col);
     }
 
-    drawPercentage(y, remaining, style);
-    drawProgressBar(y + 8, remaining, displayedPct_[index], style);
+    drawPercentage(y, headline, style);
+
+    const uint16_t topTrack = style.trackColor;
+    const uint16_t botTrack = blend565(style.trackColor, 0x0000, 72);
+    const uint16_t scanCol = provider == kGemini ? rgb565(116, 176, 255) : style.labelColor;
+    const bool bothMissing = (rem5h == unavailable && rem7d == unavailable);
+
+    drawSingleLayer(y + 8, rem5h, displayedPct_[provider][0],
+                    primaryBarColors(provider, rem5h), topTrack, style.tickColor, scanCol, bothMissing);
+    drawSingleLayer(y + 9, rem7d, displayedPct_[provider][1],
+                    secondaryBarColors(provider, rem7d), botTrack, style.tickColor, scanCol, false);
   }
 
   void renderFrame()
   {
-    const uint8_t theme = DeviceConfig::instance().codexTheme;
+    const auto &cfg = DeviceConfig::instance();
+    const uint8_t theme = cfg.codexTheme;
+    const uint8_t mode = cfg.displayMode;
     const codex_gfx::ThemeStyle &style = codex_gfx::themeStyle(theme);
 
     codex_gfx::drawCodexBackdrop(frame_, theme, frameTick_);
-    drawRow(0, 1, windows_[0].minutes == 300 ? "5H" : "1", style);
-    drawRow(1, 12, windows_[1].minutes == 10080 ? "7D" : "2", style);
+    if (mode == 0 && fresh_) {
+      drawProviderRow(kCodex, 1, style);
+      drawProviderRow(kGemini, 12, style);
+    } else {
+      drawStandbyClock(style);
+    }
 
     flush();
 
     if (shownTheme_ != theme) {
       shownTheme_ = theme;
-      Serial.printf("[Codex] theme %u\n", static_cast<unsigned>(theme));
+      Serial.printf("[Quota] theme %u\n", static_cast<unsigned>(theme));
+    }
+    if (shownMode_ != mode) {
+      shownMode_ = mode;
+      Serial.printf("[Quota] mode %u (%s)\n", static_cast<unsigned>(mode), mode == 1 ? "clock" : "auto");
     }
   }
 
@@ -381,13 +688,14 @@ private:
 
   Adafruit_GFX &display_;
   WiFiUDP udp_;
-  Window windows_[2];
+  Window windows_[2][2];
   uint16_t frame_[codex_gfx::kWidth * codex_gfx::kHeight] = {};
   uint16_t shown_[codex_gfx::kWidth * codex_gfx::kHeight] = {};
-  uint8_t displayedPct_[2] = {0, 0};
-  bool barInitialized_[2] = {false, false};
+  uint8_t displayedPct_[2][2] = {{0, 0}, {0, 0}};
+  bool barInitialized_[2][2] = {{false, false}, {false, false}};
   bool hasShown_ = false;
   uint8_t shownTheme_ = 255;
+  uint8_t shownMode_ = 255;
   bool listening_ = false;
   bool fresh_ = false;
   unsigned long lastListenAttempt_ = 0;

@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <time.h>
 #include "DeviceConfig.h"
 #include "DeviceStatus.h"
 #include "DeviceWebServer.h"
@@ -120,8 +121,13 @@ private:
       MDNS.addService("http", "tcp", 80);
     }
 
-    Serial.printf("[WiFi] Connected to %s, IP %s\n",
-                  ssid.c_str(), WiFi.localIP().toString().c_str());
+    // Non-blocking background SNTP sync for automatic standby clock mode.
+    const char *primaryNtp = cfg.ntpServer == "time.google.com" ? "ntp.aliyun.com" : cfg.ntpServer.c_str();
+    configTzTime(cfg.posixTz.c_str(), primaryNtp, "ntp.tencent.com", "pool.ntp.org");
+
+    Serial.printf("[WiFi] Connected to %s, IP %s (TZ=%s, NTP=%s)\n",
+                  ssid.c_str(), WiFi.localIP().toString().c_str(),
+                  cfg.posixTz.c_str(), primaryNtp);
   }
 
   Adafruit_GFX *display_ = nullptr;
