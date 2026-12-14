@@ -6,7 +6,7 @@
 struct DeviceConfig
 {
   static constexpr const char *kNamespace = "clockwise";
-  static constexpr uint8_t kThemeCount = 5;
+  static constexpr uint8_t kThemeCount = 15;
   static constexpr uint8_t kModeCount = 2;  // 0 = Auto (Quota / Standby Clock), 1 = Always Clock
 
   static constexpr const char *kSwapBlueGreen = "swapBlueGreen";

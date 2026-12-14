@@ -39,6 +39,16 @@ button.sec{background:#253347;color:#dbe7f5}
   <option value="2">2 · 海底巡游</option>
   <option value="3">3 · 落日公路</option>
   <option value="4">4 · 森林萤火</option>
+  <option value="5">5 · 霓虹赛博</option>
+  <option value="6">6 · 樱花神社</option>
+  <option value="7">7 · 极光雪夜</option>
+  <option value="8">8 · 星际飞船</option>
+  <option value="9">9 · 冬日壁炉</option>
+  <option value="10">10 · 雨夜灯塔</option>
+  <option value="11">11 · 沙漠绿洲</option>
+  <option value="12">12 · 竹林灯影</option>
+  <option value="13">13 · 熔岩火山</option>
+  <option value="14">14 · 蒸汽列车</option>
 </select>
 <label>亮度 (0 - 255，需重启生效)</label>
 <input id="bright" type="number" min="0" max="255">

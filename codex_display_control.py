@@ -153,8 +153,8 @@ class ControlApp:
     def build(self):
         root = self.root
         root.title("Codex & Gemini 点阵屏 · 上位机")
-        root.geometry("850x378")
-        root.minsize(804, 378)
+        root.geometry("850x572")
+        root.minsize(804, 572)
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", font=("Microsoft YaHei UI", 10))
@@ -192,11 +192,21 @@ class ControlApp:
         themes = ttk.Frame(frame, style="Panel.TFrame")
         themes.pack(fill="x")
         self.previews = [preview_image(root, pixels) for _, pixels in self.scenes]
+        columns = 5
+        total_rows = (len(self.scenes) + columns - 1) // columns
+        for col in range(columns):
+            themes.columnconfigure(col, weight=1, uniform="theme")
         for index, ((name, _), preview) in enumerate(zip(self.scenes, self.previews)):
-            themes.columnconfigure(index, weight=1, uniform="theme")
+            row, col = divmod(index, columns)
             button = ttk.Button(themes, text=name, image=preview, compound="top",
                                 style="Scene.TButton", command=lambda index=index: self.select(index))
-            button.grid(row=0, column=index, sticky="ew", padx=(0, 7 if index + 1 < len(self.scenes) else 0))
+            button.grid(
+                row=row,
+                column=col,
+                sticky="ew",
+                padx=(0, 7 if col + 1 < columns else 0),
+                pady=(0, 7 if row + 1 < total_rows else 0),
+            )
             self.buttons.append(button)
 
         controls = ttk.Frame(frame, style="Panel.TFrame")
