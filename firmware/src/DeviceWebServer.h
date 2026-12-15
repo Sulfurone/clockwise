@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include "DeviceConfig.h"
 #include "DeviceStatus.h"
+#include "Dht22Sensor.h"
 
 #ifndef CODEX_FW_VERSION
 #define CODEX_FW_VERSION "1.0.0"
@@ -27,10 +28,11 @@ button.sec{background:#253347;color:#dbe7f5}
 #msg{margin-top:12px;font-size:12px;color:#9eb0c6;min-height:18px}
 </style></head><body><div class="wrap">
 <h1>Codex &amp; Gemini 额度点阵屏</h1>
+<div id="env" style="margin:-8px 0 12px;font-size:13px;color:#7dd3fc"></div>
 <label>显示模式（立即生效）</label>
 <select id="mode">
   <option value="0">自动（额度 / 关机切时钟）</option>
-  <option value="1">常驻时钟模式</option>
+  <option value="1">常驻时钟（含温湿度）</option>
 </select>
 <label>背景主题（立即生效）</label>
 <select id="theme">
@@ -66,6 +68,8 @@ async function load(){
   $('theme').value=r.headers.get('X-codexTheme')||'0';
   $('bright').value=r.headers.get('X-displayBright')||'32';
   $('rot').value=r.headers.get('X-displayRotation')||'0';
+  const t=r.headers.get('X-dhtTemp'),h=r.headers.get('X-dhtHumidity');
+  $('env').textContent=(t&&t!=='--')?('DHT22: '+t+' °C  ·  '+h+'% RH'):'DHT22 未检测到（GPIO 21）';
 }
 $('mode').onchange=()=>post('/set?displayMode='+$('mode').value,'已切换显示模式');
 $('theme').onchange=()=>post('/set?codexTheme='+$('theme').value,'已切换背景主题');
@@ -201,6 +205,8 @@ private:
         cfg.swapBlueRed = (value == "1");
       } else if (key == DeviceConfig::kLdrPin) {
         cfg.ldrPin = static_cast<uint8_t>(value.toInt());
+      } else if (key == DeviceConfig::kDhtPin) {
+        cfg.dhtPin = static_cast<uint8_t>(value.toInt());
       } else if (key == DeviceConfig::kDisplayRotation) {
         cfg.displayRotation = static_cast<uint8_t>(value.toInt() & 3);
       } else if (key == DeviceConfig::kCodexTheme) {
@@ -233,6 +239,12 @@ private:
         cfg.ntpServer = value;
       } else if (key == DeviceConfig::kManualPosix) {
         cfg.posixTz = value;
+      } else if (key == DeviceConfig::kNightBright) {
+        cfg.nightBright = static_cast<uint8_t>(constrain(value.toInt(), 0, 255));
+      } else if (key == DeviceConfig::kNightStart) {
+        cfg.nightStartHour = static_cast<uint8_t>(constrain(value.toInt(), 0, 23));
+      } else if (key == DeviceConfig::kNightEnd) {
+        cfg.nightEndHour = static_cast<uint8_t>(constrain(value.toInt(), 0, 23));
       }
 
       cfg.save();
@@ -257,6 +269,15 @@ private:
     client.printf("X-%s: %d\r\n", DeviceConfig::kSwapBlueGreen, cfg.swapBlueGreen ? 1 : 0);
     client.printf("X-%s: %d\r\n", DeviceConfig::kSwapBlueRed, cfg.swapBlueRed ? 1 : 0);
     client.printf("X-%s: %u\r\n", DeviceConfig::kLdrPin, static_cast<unsigned>(cfg.ldrPin));
+    client.printf("X-%s: %u\r\n", DeviceConfig::kDhtPin, static_cast<unsigned>(cfg.dhtPin));
+    const auto &dht = Dht22Sensor::instance();
+    if (dht.valid()) {
+      client.printf("X-dhtTemp: %.1f\r\n", dht.tempTenths() / 10.0f);
+      client.printf("X-dhtHumidity: %.1f\r\n", dht.humiTenths() / 10.0f);
+    } else {
+      client.println("X-dhtTemp: --");
+      client.println("X-dhtHumidity: --");
+    }
     client.printf("X-%s: %s\r\n", DeviceConfig::kWifiSsid, cfg.wifiSsid.c_str());
     client.printf("X-%s: %u\r\n", DeviceConfig::kDisplayRotation, static_cast<unsigned>(cfg.displayRotation));
     client.printf("X-%s: %u\r\n", DeviceConfig::kDriver, static_cast<unsigned>(cfg.driver));
@@ -266,6 +287,9 @@ private:
     client.printf("X-%s: %u\r\n", DeviceConfig::kDisplayMode, static_cast<unsigned>(cfg.displayMode));
     client.printf("X-%s: %s\r\n", DeviceConfig::kNtpServer, cfg.ntpServer.c_str());
     client.printf("X-%s: %s\r\n", DeviceConfig::kManualPosix, cfg.posixTz.c_str());
+    client.printf("X-%s: %u\r\n", DeviceConfig::kNightBright, static_cast<unsigned>(cfg.nightBright));
+    client.printf("X-%s: %u\r\n", DeviceConfig::kNightStart, static_cast<unsigned>(cfg.nightStartHour));
+    client.printf("X-%s: %u\r\n", DeviceConfig::kNightEnd, static_cast<unsigned>(cfg.nightEndHour));
     client.printf("X-CW_FW_VERSION: %s\r\n", CODEX_FW_VERSION);
     client.printf("X-CW_FW_NAME: %s\r\n", CODEX_FW_NAME);
     client.println();

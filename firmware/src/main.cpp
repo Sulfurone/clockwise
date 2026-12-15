@@ -1,12 +1,14 @@
 #include <Arduino.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <ESP32-VirtualMatrixPanel-I2S-DMA.h>
+#include <time.h>
 #include <utility>
 
 #include "CodexDisplay.h"
 #include "DeviceConfig.h"
 #include "DeviceStatus.h"
 #include "DeviceWebServer.h"
+#include "Dht22Sensor.h"
 #include "WiFiProvisioner.h"
 
 namespace {
@@ -23,7 +25,19 @@ WiFiProvisioner wifi;
 
 bool autoBrightEnabled = false;
 uint8_t currentBright = 32;
-unsigned long lastLdrReadAt = 0;
+unsigned long lastBrightCheckAt = 0;
+constexpr time_t kMinValidEpoch = 1700000000;
+
+bool isNightWindow(uint8_t hour, uint8_t startHour, uint8_t endHour)
+{
+  if (startHour == endHour) {
+    return false;
+  }
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
 
 bool isValidDriver(uint8_t drv)
 {
@@ -78,20 +92,43 @@ Adafruit_GFX &setupDisplay(const DeviceConfig &cfg)
 
 void updateAutoBrightness()
 {
-  if (!autoBrightEnabled || millis() - lastLdrReadAt < 3000UL) {
+  const unsigned long nowMs = millis();
+  if (nowMs - lastBrightCheckAt < 1000UL) {
     return;
   }
-  lastLdrReadAt = millis();
+  lastBrightCheckAt = nowMs;
 
   const auto &cfg = DeviceConfig::instance();
-  const uint16_t raw = static_cast<uint16_t>(analogRead(cfg.ldrPin));
-  const uint16_t clamped = constrain(raw, cfg.autoBrightMin, cfg.autoBrightMax);
-  const uint8_t target = static_cast<uint8_t>(
-      map(clamped, cfg.autoBrightMin, cfg.autoBrightMax, 0, cfg.displayBright));
+  uint8_t target = cfg.displayBright;
+  const char *reason = "day";
 
-  if (abs(static_cast<int>(currentBright) - static_cast<int>(target)) > 1) {
+  const time_t nowEpoch = time(nullptr);
+  bool inNightMode = false;
+  if (nowEpoch >= kMinValidEpoch) {
+    struct tm localTime;
+    localtime_r(&nowEpoch, &localTime);
+    if (isNightWindow(static_cast<uint8_t>(localTime.tm_hour), cfg.nightStartHour, cfg.nightEndHour)) {
+      inNightMode = true;
+      target = cfg.nightBright;
+      reason = "night";
+    }
+  }
+
+  if (!inNightMode && autoBrightEnabled) {
+    const uint16_t raw = static_cast<uint16_t>(analogRead(cfg.ldrPin));
+    const uint16_t clamped = constrain(raw, cfg.autoBrightMin, cfg.autoBrightMax);
+    target = static_cast<uint8_t>(
+        map(clamped, cfg.autoBrightMin, cfg.autoBrightMax, 0, cfg.displayBright));
+    reason = "ldr";
+    if (abs(static_cast<int>(currentBright) - static_cast<int>(target)) <= 1) {
+      return;
+    }
+  }
+
+  if (currentBright != target) {
     currentBright = target;
     dmaDisplay->setBrightness8(currentBright);
+    Serial.printf("[Display] brightness -> %u (%s)\n", static_cast<unsigned>(currentBright), reason);
   }
 }
 
@@ -104,6 +141,7 @@ void setup()
   auto &cfg = DeviceConfig::instance();
   cfg.load();
   pinMode(cfg.ldrPin, INPUT);
+  Dht22Sensor::instance().begin(cfg.dhtPin);
 
   Adafruit_GFX &display = setupDisplay(cfg);
   codexDisplay = new CodexDisplay(display);
@@ -126,6 +164,8 @@ void loop()
   if (wifi.isConnected()) {
     DeviceWebServer::instance().handle();
   }
+
+  Dht22Sensor::instance().update();
 
   if (wifi.connectedOnce()) {
     codexDisplay->update();

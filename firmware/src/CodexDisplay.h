@@ -4,6 +4,7 @@
 #include <WiFiUdp.h>
 #include <time.h>
 #include "CodexBackground.h"
+#include "Dht22Sensor.h"
 
 class CodexDisplay
 {
@@ -15,6 +16,9 @@ public:
     hasShown_ = false;
     frameTick_ = 0;
     lastFrameAt_ = millis();
+    standbyThemeOffset_ = 0;
+    standbyRotateAt_ = lastFrameAt_;
+    lastConfigTheme_ = DeviceConfig::instance().codexTheme;
     startReceiver(lastFrameAt_);
     renderFrame();
   }
@@ -32,10 +36,28 @@ public:
     }
     if (fresh_ && now - receivedAt_ >= staleAfterMs) {
       fresh_ = false;
+      standbyThemeOffset_ = 0;
+      standbyRotateAt_ = now;
       Serial.println("[Quota] PC offline timeout -> switching to standby clock");
       needsRender = true;
     }
-    if (shownTheme_ != DeviceConfig::instance().codexTheme ||
+
+    const uint8_t configTheme = DeviceConfig::instance().codexTheme;
+    if (lastConfigTheme_ != configTheme) {
+      lastConfigTheme_ = configTheme;
+      standbyThemeOffset_ = 0;
+      standbyRotateAt_ = now;
+      needsRender = true;
+    }
+
+    // While PC is shut down (!fresh_), auto-rotate background every 30 minutes.
+    if (!fresh_ && now - standbyRotateAt_ >= standbyRotateMs) {
+      standbyRotateAt_ = now;
+      standbyThemeOffset_ = static_cast<uint8_t>((standbyThemeOffset_ + 1U) % DeviceConfig::kThemeCount);
+      needsRender = true;
+    }
+
+    if (shownTheme_ != activeTheme() ||
         shownMode_ != DeviceConfig::instance().displayMode) {
       needsRender = true;
     }
@@ -53,6 +75,7 @@ public:
 private:
   static constexpr uint16_t udpPort = 42190;
   static constexpr unsigned long staleAfterMs = 180000UL;
+  static constexpr unsigned long standbyRotateMs = 30UL * 60UL * 1000UL;
   static constexpr unsigned long frameIntervalMs = 80UL;
   static constexpr uint8_t unavailable = 255;
   static constexpr time_t kMinValidEpoch = 1700000000;
@@ -123,6 +146,8 @@ private:
     if (size == 3 && memcmp(packet, "CQ0", 3) == 0) {
       const bool wasFresh = fresh_;
       fresh_ = false;
+      standbyThemeOffset_ = 0;
+      standbyRotateAt_ = now;
       sendAck("CQ0+");
       if (wasFresh) {
         Serial.println("[Quota] PC standby received -> switching to clock");
@@ -170,6 +195,7 @@ private:
 
     receivedAt_ = now;
     fresh_ = true;
+    standbyThemeOffset_ = 0;
 
     if (changed) {
       Serial.printf("[Quota] Codex(%u/%u) Gemini(%u/%u)\n",
@@ -480,32 +506,38 @@ private:
     // Convert tm_wday (0=Sun..6=Sat) -> Mon=0..Sun=6
     const int16_t weekday = (localTime.tm_wday + 6) % 7;
 
-    // Big centered 5x9 HH:MM at y = 3..11 (x = 2..29)
-    drawDigit5x9(2, 3, hour / 10, digitColor);
-    drawDigit5x9(8, 3, hour % 10, digitColor);
-    drawDigit5x9(19, 3, minute / 10, digitColor);
-    drawDigit5x9(25, 3, minute % 10, digitColor);
+    // Big centered 5x9 HH:MM at y = 2..10 (x = 2..29)
+    drawDigit5x9(2, 2, hour / 10, digitColor);
+    drawDigit5x9(8, 2, hour % 10, digitColor);
+    drawDigit5x9(19, 2, minute / 10, digitColor);
+    drawDigit5x9(25, 2, minute % 10, digitColor);
 
     // Smoothly breathing 2x2 colon dots at x = 15..16
     for (int16_t dy = 0; dy < 2; ++dy) {
       for (int16_t dx = 0; dx < 2; ++dx) {
-        blendPixel(frame_, 15 + dx + 1, 5 + dy + 1, 0x0000, 120);
-        blendPixel(frame_, 15 + dx + 1, 9 + dy + 1, 0x0000, 120);
-        putPixel(frame_, 15 + dx, 5 + dy, colonColor);
-        putPixel(frame_, 15 + dx, 9 + dy, colonColor);
+        blendPixel(frame_, 15 + dx + 1, 4 + dy + 1, 0x0000, 120);
+        blendPixel(frame_, 15 + dx + 1, 8 + dy + 1, 0x0000, 120);
+        putPixel(frame_, 15 + dx, 4 + dy, colonColor);
+        putPixel(frame_, 15 + dx, 8 + dy, colonColor);
       }
     }
 
-    // Crisp centered 3x5 date "MM-DD" at y = 14..18 (width 19px, x = 6..24)
-    const uint16_t dateColor = style.labelColor;
-    const uint16_t dashColor = style.unitColor;
-    drawGlyph3x5(6, 14, static_cast<char>('0' + month / 10), dateColor);
-    drawGlyph3x5(10, 14, static_cast<char>('0' + month % 10), dateColor);
-    drawGlyph3x5(14, 14, '-', dashColor);
-    drawGlyph3x5(18, 14, static_cast<char>('0' + day / 10), dateColor);
-    drawGlyph3x5(22, 14, static_cast<char>('0' + day % 10), dateColor);
+    // Integrated live DHT22 temp & humidity ("24.6° 52%") right under the clock;
+    // falls back to "MM-DD" date if no DHT22 sensor is connected.
+    const auto &dht = Dht22Sensor::instance();
+    if (dht.valid()) {
+      drawCompactEnv3x5(13, dht.tempTenths(), dht.humiTenths());
+    } else {
+      const uint16_t dateColor = style.labelColor;
+      const uint16_t dashColor = style.unitColor;
+      drawGlyph3x5(6, 13, static_cast<char>('0' + month / 10), dateColor);
+      drawGlyph3x5(10, 13, static_cast<char>('0' + month % 10), dateColor);
+      drawGlyph3x5(14, 13, '-', dashColor);
+      drawGlyph3x5(18, 13, static_cast<char>('0' + day / 10), dateColor);
+      drawGlyph3x5(22, 13, static_cast<char>('0' + day % 10), dateColor);
+    }
 
-    // 7-day Mon..Sun indicator dashes at y = 20 (7 x 3px + 6 x 1px gap = 27px, x = 2..28)
+    // 7-day Mon..Sun indicator dashes at y = 19 (7 x 3px + 6 x 1px gap = 27px, x = 2..28)
     for (int16_t d = 0; d < 7; ++d) {
       const int16_t x0 = 2 + d * 4;
       const bool isToday = (d == weekday);
@@ -514,9 +546,9 @@ private:
       if (isToday) {
         col = blend565(style.labelColor, 0xFFFF, 64);
       }
-      putPixel(frame_, x0, 20, col);
-      putPixel(frame_, x0 + 1, 20, col);
-      putPixel(frame_, x0 + 2, 20, col);
+      putPixel(frame_, x0, 19, col);
+      putPixel(frame_, x0 + 1, 19, col);
+      putPixel(frame_, x0 + 2, 19, col);
     }
   }
 
@@ -644,10 +676,87 @@ private:
                     secondaryBarColors(provider, rem7d), botTrack, style.tickColor, scanCol, false);
   }
 
+  void drawDegree2x2(int16_t x, int16_t y, uint16_t color)
+  {
+    codex_gfx::blendPixel(frame_, x + 2, y + 1, 0x0000, 130);
+    codex_gfx::blendPixel(frame_, x + 1, y + 2, 0x0000, 130);
+    codex_gfx::putPixel(frame_, x, y, color);
+    codex_gfx::putPixel(frame_, x + 1, y, color);
+    codex_gfx::putPixel(frame_, x, y + 1, color);
+    codex_gfx::putPixel(frame_, x + 1, y + 1, color);
+  }
+
+  void drawCompactEnv3x5(int16_t y, int16_t tempTenths, int16_t humiTenths)
+  {
+    using codex_gfx::rgb565;
+    const bool neg = tempTenths < 0;
+    const int16_t absTenths = neg ? -tempTenths : tempTenths;
+    const int16_t wholeT = constrain(absTenths / 10, 0, 99);
+    const uint8_t fracT = static_cast<uint8_t>(absTenths % 10);
+    const int16_t humiInt = constrain((humiTenths + 5) / 10, 0, 99);
+
+    // Show 0.1° precision ("24.6° 52%") unless negative 2-digit temp ("-12° 52%").
+    const bool showDecimal = !(neg && wholeT >= 10);
+
+    char tChars[4];
+    uint8_t tLen = 0;
+    if (neg) {
+      tChars[tLen++] = '-';
+    }
+    if (wholeT >= 10) {
+      tChars[tLen++] = static_cast<char>('0' + wholeT / 10);
+    }
+    tChars[tLen++] = static_cast<char>('0' + wholeT % 10);
+
+    const uint8_t hTens = static_cast<uint8_t>(humiInt / 10);
+    const uint8_t hOnes = static_cast<uint8_t>(humiInt % 10);
+    const int16_t tWidth = tLen * 4 + (showDecimal ? 6 : 0) + 2;  // digits (+ ".X") + 2px degree
+    const int16_t hWidth = (hTens > 0 ? 4 : 0) + 4 + 3;           // digits + '%'
+    const int16_t gap = showDecimal ? 2 : 3;
+    const int16_t totalW = tWidth + gap + hWidth;
+    int16_t cx = (codex_gfx::kWidth - totalW) / 2;
+
+    const int16_t signedWhole = neg ? -wholeT : wholeT;
+    const uint16_t tCol = signedWhole >= 28 ? rgb565(255, 132, 92)
+                                            : (signedWhole <= 16 ? rgb565(126, 210, 255) : rgb565(255, 204, 112));
+    const uint16_t hCol = rgb565(96, 232, 248);
+
+    for (uint8_t i = 0; i < tLen; ++i) {
+      drawGlyph3x5(cx, y, tChars[i], tCol);
+      cx += 4;
+    }
+    if (showDecimal) {
+      codex_gfx::blendPixel(frame_, cx + 1, y + 5, 0x0000, 140);
+      codex_gfx::putPixel(frame_, cx, y + 4, rgb565(255, 224, 168));
+      cx += 2;
+      drawGlyph3x5(cx, y, static_cast<char>('0' + fracT), tCol);
+      cx += 4;
+    }
+    drawDegree2x2(cx, y, rgb565(255, 224, 168));
+    cx += 2 + gap;
+
+    if (hTens > 0) {
+      drawGlyph3x5(cx, y, static_cast<char>('0' + hTens), hCol);
+      cx += 4;
+    }
+    drawGlyph3x5(cx, y, static_cast<char>('0' + hOnes), hCol);
+    cx += 4;
+    drawGlyph3x5(cx, y, '%', rgb565(146, 200, 220));
+  }
+
+  uint8_t activeTheme() const
+  {
+    const uint8_t base = DeviceConfig::instance().codexTheme;
+    if (fresh_) {
+      return base;
+    }
+    return static_cast<uint8_t>((base + standbyThemeOffset_) % DeviceConfig::kThemeCount);
+  }
+
   void renderFrame()
   {
     const auto &cfg = DeviceConfig::instance();
-    const uint8_t theme = cfg.codexTheme;
+    const uint8_t theme = activeTheme();
     const uint8_t mode = cfg.displayMode;
     const codex_gfx::ThemeStyle &style = codex_gfx::themeStyle(theme);
 
@@ -663,7 +772,7 @@ private:
 
     if (shownTheme_ != theme) {
       shownTheme_ = theme;
-      Serial.printf("[Quota] theme %u\n", static_cast<unsigned>(theme));
+      Serial.printf("[Quota] theme %u%s\n", static_cast<unsigned>(theme), fresh_ ? "" : " (standby)");
     }
     if (shownMode_ != mode) {
       shownMode_ = mode;
@@ -696,10 +805,13 @@ private:
   bool hasShown_ = false;
   uint8_t shownTheme_ = 255;
   uint8_t shownMode_ = 255;
+  uint8_t lastConfigTheme_ = 255;
+  uint8_t standbyThemeOffset_ = 0;
   bool listening_ = false;
   bool fresh_ = false;
   unsigned long lastListenAttempt_ = 0;
   unsigned long receivedAt_ = 0;
+  unsigned long standbyRotateAt_ = 0;
   unsigned long lastFrameAt_ = 0;
   uint32_t frameTick_ = 0;
 };
